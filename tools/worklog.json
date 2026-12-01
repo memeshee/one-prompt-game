@@ -1,0 +1,47 @@
+[
+  {
+    "id": "p000",
+    "kind": "prompt",
+    "text": "\u201cA tiny browser game I can play in the tab in 30 seconds. One mechanic, keyboard only, nothing to download, no dependencies.\u201d",
+    "sub": "ONE KEY  ·  ONE MECHANIC  ·  NO DEPENDENCIES  ·  THIRTY SECONDS"
+  },
+  {
+    "id": "w01",
+    "tag": "01 / 05",
+    "note": "the kit wants Node 22, not the system's v23",
+    "cmd": "export PATH=/home/kiter/.hermes/node/bin:$PATH && node -v",
+    "out": ["v22.23.2"]
+  },
+  {
+    "id": "w02",
+    "tag": "02 / 05",
+    "note": "the end card, fetched from the press pack at video-making time",
+    "cmd": "curl -sS -o out/card-16x9.webm https://make.fun/press/referral-card/16x9/makefun-card-16x9-transparent.webm && sha256sum out/card-16x9.webm",
+    "out": [
+      "84bca17df5ea3d8d96a28e354587bb72079b813e41a5268bb325b6c9ee307e29  out/card-16x9.webm"
+    ]
+  },
+  {
+    "id": "w03",
+    "tag": "03 / 05",
+    "note": "one file: canvas, physics, HUD, the scripted pilot",
+    "cmd": "wc -l game/index.html",
+    "out": ["511 game/index.html"]
+  },
+  {
+    "id": "w04",
+    "tag": "04 / 05",
+    "note": "26 stills, each a seek into the same seeded run",
+    "cmd": "node tools/capture.mjs game",
+    "out": [
+      "g020.png  t=20000ms  lit=343230  4dcabfb257f3",
+      "g021.png  t=21000ms  lit=390521  a3b0b3c510fa",
+      "g022.png  t=22000ms  lit=365643  b61168d11132",
+      "g023.png  t=23000ms  lit=366234  1d86d187fb19",
+      "g024.png  t=24000ms  lit=349410  1f1614d87cd9",
+      "g025.png  t=31500ms  lit=181772  9433eb93b64c",
+      "deterministic: t=14000 identical twice",
+      "captured 26 game frames, 0 work frames into /home/kiter/makefun/gamepost/out/frames"
+    ]
+  }
+]

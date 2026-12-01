@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>THREAD — one key, thirty seconds</title>
+<style>
+  html,body{margin:0;height:100%;background:#07080b;overflow:hidden}
+  canvas{display:block;width:100vw;height:100vh;cursor:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  "use strict";
+
+  /* ---------- deterministic setup ---------- */
+  const q = new URLSearchParams(location.search);
+  const SEED = q.has("seed") ? (parseInt(q.get("seed"), 10) >>> 0) : 0x5eed1234;
+  const T_MS = q.has("t") ? Math.max(0, parseInt(q.get("t"), 10) || 0) : null;
+  const DEMO = q.get("demo") === "1";
+  const TITLE = q.get("title") === "1";
+  const STEP = 1000 / 60;
+  const DW = 1920, DH = 1080;          // design space
+  const ACCENT = "#b8ff3c";
+  const INK = "#eef2f7";
+  const DIM = "#7b8494";
+
+  const cv = document.getElementById("c");
+  const ctx = cv.getContext("2d", { alpha: false });
+  let W = 1920, H = 1080, S = 1, VW = 1920;
+
+  function resize() {
+    W = cv.width = Math.max(640, window.innerWidth);
+    H = cv.height = Math.max(360, window.innerHeight);
+    S = H / DH;
+    VW = W / S;                        // design-space width
+  }
+  resize();
+  window.addEventListener("resize", resize);
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  let rng = mulberry32(SEED);
+
+  /* ---------- world ---------- */
+  const G = {
+    t: 0, step: 0, started: false, alive: true, score: 0, best: 0, spawned: 0,
+    speed: 7.2, shake: 0, flash: 0, gates: [], stars: [], trail: [],
+    parts: [], pops: [], held: false, lastStep: -1
+  };
+  const ship = { x: 0, y: DH * 0.5, vy: 0, r: 15 };
+
+  const GATE_W = 96, GAP_START = 336, GAP_MIN = 196, SPACING = 432;
+
+  function reset() {
+    rng = mulberry32(SEED);
+    G.t = 0; G.step = 0; G.alive = true; G.score = 0; G.speed = 7.2; G.spawned = 0;
+    G.shake = 0; G.flash = 0; G.gates = []; G.parts = []; G.pops = [];
+    G.trail = []; G.held = false; G.started = false;
+    ship.y = DH * 0.5; ship.vy = 0; ship.x = Math.min(0.27 * VW, 560);
+    G.stars = [];
+    const sr = mulberry32(SEED ^ 0x9e3779b9);
+    for (let i = 0; i < 90; i++) {
+      G.stars.push({ x: sr() * VW, y: sr() * DH, z: 0.25 + sr() * 0.75, s: 0.6 + sr() * 1.6 });
+    }
+    // pre-generate the first gates deterministically
+    for (let i = 0; i < 9; i++) spawnGate(VW + 240 + i * SPACING);
+  }
+
+  function spawnGate(x) {
+    G.spawned++;
+    const gapH = Math.max(GAP_MIN, GAP_START - G.spawned * 3.2);
+    const margin = 96;
+    let lo = margin + gapH / 2;
+    let hi = DH - margin - gapH / 2;
+    const prev = G.gates[G.gates.length - 1];
+    if (prev) {                       // keep consecutive gaps reachable
+      lo = Math.max(lo, prev.gapY - 230);
+      hi = Math.min(hi, prev.gapY + 230);
+    }
+    const gapY = lo + rng() * Math.max(0, hi - lo);
+    G.gates.push({ x, gapY, gapH, passed: false, near: false, hit: 0, i: G.spawned });
+  }
+
+  function inputs() {
+    if (DEMO) return autopilot();
+    if (T_MS !== null) {
+      const phase = (G.t % 1150) / 1150;      // scripted, repeatable
+      return phase < 0.36;
+    }
+    return G.held;
+  }
+
+  // a small deterministic pilot: a velocity controller aimed at the next gap
+  function autopilot() {
+    let g = null;
+    for (const cand of G.gates) {
+      if (cand.x + GATE_W > ship.x - 4) { g = cand; break; }
+    }
+    if (!g) return false;
+    const target = (g.i % 7 === 4)
+      ? g.gapY - g.gapH / 2 + 40            // now and then the pilot hugs an edge
+      : g.gapY + Math.sin(G.t / 900) * 8;
+    const desired = Math.max(-7.5, Math.min(7.5, (target - ship.y) * 0.16));
+    let hold = ship.vy > desired;
+    // the demo run ends: after 26 s the pilot's reactions get sloppier
+    if (G.t > 26000) hold = ship.vy > desired + 1 + (G.t - 26000) / 520;
+    return hold;
+  }
+
+  /* ---------- simulation ---------- */
+  function step() {
+    G.step++;
+    if (!G.started) return;
+
+    if (G.alive) {
+      G.t += STEP;
+      const hold = inputs();
+      ship.vy += hold ? -1.88 : 0.96;
+      ship.vy = Math.max(-11.5, Math.min(12.5, ship.vy));
+      ship.y += ship.vy;
+      G.speed = Math.min(13.5, 7.2 + G.score * 0.028);
+
+      // trail
+      G.trail.push({ y: ship.y, x: ship.x, a: 1 });
+      if (G.trail.length > 20) G.trail.shift();
+      for (const p of G.trail) p.a *= 0.9;
+
+      // gates
+      for (const g of G.gates) g.x -= G.speed;
+      while (G.gates.length && G.gates[0].x + GATE_W < -80) G.gates.shift();
+      const last = G.gates[G.gates.length - 1];
+      if (!last || last.x < VW + 520) spawnGate((last ? last.x : VW) + SPACING);
+
+      // stars
+      for (const s of G.stars) {
+        s.x -= G.speed * 0.18 * s.z;
+        if (s.x < -8) { s.x = VW + 8; s.y = rng() * DH; }
+      }
+
+      // collisions + scoring
+      for (const g of G.gates) {
+        if (circleRect(ship.x, ship.y, ship.r, g.x, 0, GATE_W, g.gapY - g.gapH / 2) ||
+            circleRect(ship.x, ship.y, ship.r, g.x, g.gapY + g.gapH / 2, GATE_W, DH)) {
+          die(g);
+          break;
+        }
+        if (!g.passed && g.x + GATE_W < ship.x - ship.r) {
+          g.passed = true;
+          const d = Math.min(Math.abs(ship.y - (g.gapY - g.gapH / 2)),
+                             Math.abs(ship.y - (g.gapY + g.gapH / 2)));
+          if (d < 46) {
+            g.near = true; G.score += 3; G.flash = 1;
+            G.pops.push({ x: ship.x + 70, y: ship.y - 26, txt: "NEAR MISS +3", life: 1, c: ACCENT });
+            burst(ship.x + 18, ship.y, 10, ACCENT);
+          } else {
+            G.score += 1;
+            G.pops.push({ x: ship.x + 60, y: ship.y - 18, txt: "+1", life: 1, c: INK });
+          }
+        }
+      }
+
+      if (ship.y < ship.r) { ship.y = ship.r; ship.vy = 0.8; }
+      if (ship.y > DH - ship.r) { ship.y = DH - ship.r; ship.vy = -1.2; }
+
+      for (const p of G.parts) {
+        p.x += p.vx; p.y += p.vy; p.vy += 0.16; p.vx *= 0.985; p.life -= 0.018;
+      }
+      G.parts = G.parts.filter(p => p.life > 0);
+      for (const p of G.pops) { p.y -= 0.9; p.life -= 0.014; }
+      G.pops = G.pops.filter(p => p.life > 0);
+      G.flash *= 0.9;
+      G.shake *= 0.88;
+    } else {
+      for (const p of G.parts) {
+        p.x += p.vx; p.y += p.vy; p.vy += 0.16; p.vx *= 0.985; p.life -= 0.012;
+      }
+      G.parts = G.parts.filter(p => p.life > 0);
+      G.shake *= 0.9;
+      G.t += STEP * 0.25;
+    }
+  }
+
+  function circleRect(cx, cy, r, x, y, w, h) {
+    const nx = Math.max(x, Math.min(cx, x + w));
+    const ny = Math.max(y, Math.min(cy, y + h));
+    const dx = cx - nx, dy = cy - ny;
+    return dx * dx + dy * dy < r * r;
+  }
+
+  function burst(x, y, n, colour) {
+    for (let i = 0; i < n; i++) {
+      const a = rng() * Math.PI * 2, sp = 1 + rng() * 6;
+      G.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+                     life: 1, c: colour, s: 1 + rng() * 3 });
+    }
+  }
+
+  function die(g) {
+    if (!G.alive) return;
+    G.alive = false;
+    G.shake = 22;
+    burst(ship.x, ship.y, 46, ACCENT);
+    burst(ship.x, ship.y, 22, INK);
+    if (G.score > G.best) G.best = G.score;
+  }
+
+  /* ---------- drawing ---------- */
+  function rr(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function text(s, x, y, size, colour, weight, align, spacing, mono) {
+    ctx.save();
+    ctx.fillStyle = colour;
+    ctx.textAlign = align || "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.font = (weight || 700) + " " + size + "px " +
+      (mono ? '"DejaVu Sans Mono","Liberation Mono",ui-monospace,monospace'
+            : '"Liberation Sans","Helvetica Neue",Arial,sans-serif');
+    if (spacing) {
+      let cx = x;
+      const chars = [...s];
+      const widths = chars.map(c => ctx.measureText(c).width);
+      const total = widths.reduce((a, b) => a + b, 0) + spacing * (chars.length - 1);
+      if (align === "center") cx = x - total / 2;
+      if (align === "right") cx = x - total;
+      ctx.textAlign = "left";
+      chars.forEach((c, i) => { ctx.fillText(c, cx, y); cx += widths[i] + spacing; });
+    } else {
+      ctx.fillText(s, x, y);
+    }
+    ctx.restore();
+  }
+
+  function draw() {
+    const shakeX = Math.sin(G.t * 0.37) * G.shake;
+    const shakeY = Math.cos(G.t * 0.53) * G.shake * 0.8;
+    ctx.setTransform(S, 0, 0, S, shakeX * S, shakeY * S);
+
+    // ground
+    const bg = ctx.createLinearGradient(0, 0, 0, DH);
+    bg.addColorStop(0, "#090b10");
+    bg.addColorStop(0.55, "#07080b");
+    bg.addColorStop(1, "#0a0c12");
+    ctx.fillStyle = bg;
+    ctx.fillRect(-40, -40, VW + 80, DH + 80);
+
+    // faint grid, scrolling with the world
+    const off = (G.t * 0.06) % 120;
+    ctx.strokeStyle = "rgba(255,255,255,0.032)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = -off; x < VW + 120; x += 120) { ctx.moveTo(x, 0); ctx.lineTo(x, DH); }
+    for (let y = 0; y < DH; y += 120) { ctx.moveTo(0, y); ctx.lineTo(VW, y); }
+    ctx.stroke();
+
+    // stars
+    for (const s of G.stars) {
+      ctx.globalAlpha = 0.10 + s.z * 0.30;
+      ctx.fillStyle = "#cfd8e6";
+      ctx.fillRect(s.x, s.y, s.s * 3.2 * s.z, s.s);
+    }
+    ctx.globalAlpha = 1;
+
+    // gates
+    for (const g of G.gates) {
+      const top = g.gapY - g.gapH / 2;
+      const bot = g.gapY + g.gapH / 2;
+      drawBar(g.x, -20, GATE_W, top + 20, true);
+      drawBar(g.x, bot, GATE_W, DH - bot, false);
+      // soft accent glow where the gate opens
+      const up = ctx.createLinearGradient(0, top - 70, 0, top);
+      up.addColorStop(0, "rgba(184,255,60,0)");
+      up.addColorStop(1, "rgba(184,255,60,0.09)");
+      ctx.fillStyle = up;
+      ctx.fillRect(g.x, top - 70, GATE_W, 70);
+      const dn = ctx.createLinearGradient(0, bot, 0, bot + 70);
+      dn.addColorStop(0, "rgba(184,255,60,0.09)");
+      dn.addColorStop(1, "rgba(184,255,60,0)");
+      ctx.fillStyle = dn;
+      ctx.fillRect(g.x, bot, GATE_W, 70);
+      // gap ticks
+      ctx.fillStyle = "rgba(184,255,60,0.55)";
+      ctx.fillRect(g.x, top - 3, GATE_W, 3);
+      ctx.fillRect(g.x, bot, GATE_W, 3);
+      // index mark
+      ctx.fillStyle = "rgba(255,255,255,0.10)";
+      ctx.fillRect(g.x + GATE_W / 2 - 1, top + 18, 2, 10);
+      ctx.fillRect(g.x + GATE_W / 2 - 1, bot - 28, 2, 10);
+      if (g.near) {
+        ctx.fillStyle = "rgba(184,255,60,0.10)";
+        ctx.fillRect(g.x - 4, top, GATE_W + 8, bot - top);
+      }
+    }
+
+    // trail
+    for (let i = 0; i < G.trail.length; i++) {
+      const p = G.trail[i];
+      const f = (i + 1) / G.trail.length;
+      ctx.globalAlpha = 0.16 * f;
+      ctx.fillStyle = ACCENT;
+      ctx.beginPath();
+      ctx.arc(p.x - (1 - f) * 26, p.y, 2 + 9 * f, 0, 7);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // particles
+    for (const p of G.parts) {
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.c;
+      ctx.fillRect(p.x, p.y, p.s, p.s);
+    }
+    ctx.globalAlpha = 1;
+
+    // ship
+    if (G.alive) drawShip();
+
+    // score pops
+    for (const p of G.pops) {
+      ctx.globalAlpha = Math.min(1, p.life * 1.6);
+      text(p.txt, p.x, p.y, 20, p.c, 700, "left", 2, true);
+    }
+    ctx.globalAlpha = 1;
+
+    if (G.started) drawHud();
+
+    if (G.flash > 0.01) {
+      ctx.fillStyle = "rgba(184,255,60," + (G.flash * 0.10) + ")";
+      ctx.fillRect(0, 0, VW, DH);
+    }
+
+    if (!G.started) drawTitle();
+    if (!G.alive) drawOver();
+
+    // vignette
+    const vg = ctx.createRadialGradient(VW * 0.5, DH * 0.5, DH * 0.35, VW * 0.5, DH * 0.5, DH * 0.95);
+    vg.addColorStop(0, "rgba(0,0,0,0)");
+    vg.addColorStop(1, "rgba(0,0,0,0.55)");
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, VW, DH);
+  }
+
+  function drawBar(x, y, w, h, gapAtBottom) {
+    const g = ctx.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, gapAtBottom ? "#0e1118" : "#232a38");
+    g.addColorStop(1, gapAtBottom ? "#232a38" : "#0e1118");
+    ctx.fillStyle = g;
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = "rgba(255,255,255,0.10)";
+    ctx.fillRect(x, y, w, 1);
+    ctx.fillRect(x, y, 1, h);
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fillRect(x + w - 1, y, 1, h);
+  }
+
+  function drawShip() {
+    const tilt = Math.max(-0.38, Math.min(0.38, ship.vy * 0.045));
+    ctx.save();
+    ctx.translate(ship.x, ship.y);
+    ctx.rotate(tilt);
+    ctx.shadowColor = ACCENT;
+    ctx.shadowBlur = 26;
+    ctx.fillStyle = ACCENT;
+    ctx.beginPath();
+    ctx.moveTo(26, 0);
+    ctx.lineTo(-16, -14);
+    ctx.lineTo(-9, 0);
+    ctx.lineTo(-16, 14);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#0b0d12";
+    ctx.beginPath();
+    ctx.moveTo(9, 0);
+    ctx.lineTo(-8, -5.5);
+    ctx.lineTo(-8, 5.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawHud() {
+    // top rule
+    ctx.fillStyle = "rgba(255,255,255,0.08)";
+    ctx.fillRect(72, 96, VW - 144, 1);
+
+    // wordmark
+    ctx.fillStyle = ACCENT;
+    ctx.fillRect(72, 44, 12, 12);
+    text("THREAD", 96, 58, 26, INK, 700, "left", 5);
+    text("ONE KEY · THIRTY SECONDS", 74, 82, 12, DIM, 400, "left", 3, true);
+
+    // score
+    text(String(G.score).padStart(3, "0"), VW - 72, 66, 56, INK, 700, "right", 3, true);
+    text("SCORE", VW - 72, 88, 11, DIM, 400, "right", 4, true);
+    text("BEST " + String(Math.max(G.best, G.score)).padStart(3, "0"),
+         VW - 72, 124, 13, "#9aa3b2", 400, "right", 2, true);
+
+    // run clock, bottom left
+    text("T " + (G.t / 1000).toFixed(1) + "s", 74, DH - 70, 18, "#8d97a8", 400, "left", 2, true);
+    const hintA = G.t < 6000 ? 0.9 : Math.max(0.16, 0.9 - (G.t - 6000) / 6000);
+    ctx.globalAlpha = hintA;
+    text("HOLD SPACE TO RISE  ·  RELEASE TO FALL  ·  R TO RESTART",
+         VW / 2, DH - 66, 15, "#6b7484", 400, "center", 2, true);
+    ctx.globalAlpha = 1;
+  }
+
+  function drawTitle() {
+    ctx.fillStyle = "rgba(7,8,11,0.62)";
+    ctx.fillRect(0, 0, VW, DH);
+    const cx = VW / 2;
+    ctx.fillStyle = ACCENT;
+    ctx.fillRect(cx - 60, 300, 120, 3);
+    text("THREAD", cx, 470, 168, INK, 700, "center", -4);
+    text("hold one key. thread the gates.", cx, 530, 30, DIM, 400, "center", 1);
+    const blink = Math.sin(G.t / 240) > -0.2;
+    if (blink) text("PRESS SPACE", cx, 648, 22, ACCENT, 700, "center", 6, true);
+  }
+
+  function drawOver() {
+    ctx.fillStyle = "rgba(7,8,11,0.66)";
+    ctx.fillRect(0, 0, VW, DH);
+    const cx = VW / 2;
+    text("RUN OVER", cx, 430, 96, INK, 700, "center", 6);
+    ctx.fillStyle = ACCENT;
+    ctx.fillRect(cx - 40, 462, 80, 3);
+    text(String(G.score), cx, 590, 120, ACCENT, 700, "center", 2, true);
+    text("GATES THREADED", cx, 632, 13, DIM, 400, "center", 4, true);
+    text("BEST " + String(G.best).padStart(3, "0"), cx, 700, 18, "#9aa3b2", 400, "center", 3, true);
+    if (Math.sin(G.t / 240) > -0.2) text("PRESS R TO RUN AGAIN", cx, 790, 18, ACCENT, 700, "center", 5, true);
+  }
+
+  /* ---------- boot ---------- */
+  function startRun() {
+    if (G.started) return;
+    G.started = true;
+    if (T_MS === null && !DEMO) G.t = 0;
+  }
+
+  reset();
+  if (DEMO || T_MS !== null) {
+    if (TITLE) { G.started = false; }
+    else { G.started = true; }
+  }
+
+  // fast-forward for deterministic stills
+  if (T_MS !== null) {
+    if (!TITLE) {
+      const n = Math.round(T_MS / STEP);
+      for (let i = 0; i < n; i++) step();
+    } else {
+      G.t = T_MS;
+    }
+    draw();
+    requestAnimationFrame(() => { draw(); });
+  } else {
+    let acc = 0, last = 0;
+    function frame(ts) {
+      if (!last) last = ts;
+      let dt = ts - last; last = ts;
+      if (dt > 200) dt = 200;
+      acc += dt;
+      let guard = 0;
+      while (acc >= STEP && guard++ < 8) { step(); acc -= STEP; }
+      draw();
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // input
+  const down = e => {
+    if (e.code === "Space" || e.key === " ") {
+      e.preventDefault();
+      if (!G.started) { startRun(); G.held = true; return; }
+      if (!G.alive) return;
+      G.held = true;
+    }
+    if (e.key === "r" || e.key === "R") {
+      const best = G.best; reset(); G.best = best; G.started = true;
+    }
+  };
+  const up = e => { if (e.code === "Space" || e.key === " ") { e.preventDefault(); G.held = false; } };
+  addEventListener("keydown", down);
+  addEventListener("keyup", up);
+
+  // deterministic capture hooks
+  window.__thread = {
+    seek(ms) { reset(); G.started = true; const n = Math.round(ms / STEP); for (let i = 0; i < n; i++) step(); draw(); },
+    state() { return { t: G.t, score: G.score, alive: G.alive, y: ship.y, gates: G.gates.length }; }
+  };
+})();
+</script>
+</body>
+</html>
