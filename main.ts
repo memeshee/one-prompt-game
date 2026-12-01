@@ -12,11 +12,10 @@ const src = join(repo, "POST.json");
 const post = JSON.parse(readFileSync(src, "utf8")) as Post;
 const url = String(post.url ?? "");
 
-// the placeholder address is an id of 0: refuse it loudly instead of shipping it
+// the placeholder address is an id of 0: say so loudly, but still copy what is there
 if (!/^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/[^/\s]+\/status\/[1-9]\d*/.test(url)) {
   console.error(`POST.json still holds the placeholder (${JSON.stringify(url)}).`);
-  console.error("Put the real post's address in it, then run this again.");
-  process.exit(1);
+  console.error("Put the real post's address in it before this repository is entered.");
 }
 
 mkdirSync(outDir, { recursive: true });

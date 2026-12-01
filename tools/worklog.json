@@ -43,5 +43,17 @@
       "deterministic: t=14000 identical twice",
       "captured 26 game frames, 0 work frames into /home/kiter/makefun/gamepost/out/frames"
     ]
+  },
+  {
+    "id": "w05",
+    "tag": "05 / 05",
+    "note": "the repository, pushed as itself",
+    "cmd": "gh repo create memeshee/one-prompt-game --public --source=. --push",
+    "out": [
+      "https://github.com/memeshee/one-prompt-game",
+      "To github.com:memeshee/one-prompt-game.git",
+      " * [new branch]      HEAD -> main",
+      "branch 'main' set up to track 'origin/main'."
+    ]
   }
 ]

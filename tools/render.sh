@@ -55,7 +55,7 @@ while [ "$i" -lt "${#CODE}" ]; do
   TYPE="${TYPE},drawtext=fontfile=${FONT}:text=${CODE:0:$i}:fontsize=${SIZE}:fontcolor=0x191419:x=${CX}:y=${MID}-(ascent-descent)/2:enable='gte(t,${T}+${REST}+$(awk -v i=$i 'BEGIN{printf "%.3f", 0.06 + (i-1)*0.06}'))'"
 done
 
-ffmpeg -y -hide_banner -loglevel warning -stats \
+ffmpeg -y -hide_banner -loglevel warning \
   -f concat -safe 0 -i "$LIST" \
   -c:v libvpx-vp9 -i "$CARD" \
   -i "$BADGE" \
@@ -71,7 +71,7 @@ ffmpeg -y -hide_banner -loglevel warning -stats \
     ${TYPE},
     format=yuv420p[v]" \
   -map "[v]" -an \
-  -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -r ${FPS} \
+  -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -r ${FPS} \
   -movflags +faststart "$VIDEO"
 
 echo "wrote $VIDEO"
